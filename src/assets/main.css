@@ -11,6 +11,7 @@
   --accent2: #c4773b;
   --accent2-light: #faf0e8;
   --danger: #c0392b;
+  --danger-light: #f9e9e7;
   --radius: 12px;
 }
 
@@ -44,4 +45,126 @@ button {
 input, textarea {
   font-family: inherit;
   color: var(--text);
+}
+
+/* ===== 共通モーダル ===== */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.modal-box {
+  background: var(--surface);
+  border-radius: 16px;
+  padding: 20px;
+  width: 100%;
+  max-width: 360px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  margin-bottom: 14px;
+}
+.modal-btns {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+.modal-cancel {
+  padding: 8px 18px;
+  border: 1.5px solid var(--border);
+  background: transparent;
+  border-radius: 99px;
+  font-size: 14px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.modal-ok {
+  padding: 8px 18px;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 99px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+.modal-ok:disabled,
+.modal-cancel:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ===== 共通フォーム ===== */
+.form-input {
+  flex: 1;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 14px;
+  background: var(--bg);
+  outline: none;
+  font-family: inherit;
+  color: var(--text);
+  box-sizing: border-box;
+}
+.form-input:focus {
+  border-color: var(--accent);
+}
+.btn-upload {
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 16px;
+  font-size: 14px;
+  cursor: pointer;
+  font-family: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: opacity 0.15s;
+  display: inline-flex;
+  align-items: center;
+}
+.btn-upload:hover {
+  opacity: 0.85;
+}
+
+/* ===== 共通写真オーバーレイ ===== */
+.photo-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.92);
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.photo-overlay img {
+  max-width: 100%;
+  max-height: 80vh;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.photo-overlay-close {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  background: none;
+  border: none;
+  color: #fff;
+  font-size: 28px;
+  cursor: pointer;
 }

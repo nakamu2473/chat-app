@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { useAlbumStore, PRESET_TAGS } from '@/stores/album'
 import { useAppStore } from '@/stores/app'
 
@@ -15,11 +15,9 @@ const tagModalOpen = ref(false)
 const selectedTags = ref<Set<string>>(new Set())
 const customTagInput = ref('')
 const tagModalResolve = ref<((tags: string[] | null) => void) | null>(null)
-const pendingFile = ref<File | null>(null)
 const extraTags = ref<string[]>([])
 
-function openTagModal(file: File) {
-  pendingFile.value = file
+function openTagModal() {
   selectedTags.value = new Set()
   customTagInput.value = ''
   tagModalOpen.value = true
@@ -34,7 +32,6 @@ function toggleTag(tag: string) {
   } else {
     selectedTags.value.add(tag)
   }
-  selectedTags.value = new Set(selectedTags.value) // trigger reactivity
 }
 
 function addCustomTag() {
@@ -44,7 +41,6 @@ function addCustomTag() {
     extraTags.value = [...extraTags.value, v]
   }
   selectedTags.value.add(v)
-  selectedTags.value = new Set(selectedTags.value)
   customTagInput.value = ''
 }
 
@@ -58,7 +54,6 @@ function cancelTags() {
   tagModalOpen.value = false
   tagModalResolve.value?.(null)
   tagModalResolve.value = null
-  pendingFile.value = null
 }
 
 async function onFileChange(e: Event) {
@@ -67,20 +62,19 @@ async function onFileChange(e: Event) {
   if (!file) return
   input.value = ''
 
-  const tags = await openTagModal(file)
+  const tags = await openTagModal()
   if (tags === null) return // cancelled
 
   const caption = captionInput.value.trim()
   uploading.value = true
   try {
-    await albumStore.uploadPhoto(pendingFile.value!, caption, tags)
+    await albumStore.uploadPhoto(file, caption, tags)
     captionInput.value = ''
     appStore.showToast('📸 写真を追加したよ！')
   } catch (e) {
     appStore.showToast('アップロードに失敗したよ…')
   } finally {
     uploading.value = false
-    pendingFile.value = null
   }
 }
 
@@ -95,7 +89,7 @@ function openOverlay(id: string) {
   overlayPhoto.value = { url: photo.url, caption: photo.caption }
 }
 
-const allTagsForModal = () => [...new Set([...PRESET_TAGS, ...extraTags.value])]
+const allTagsForModal = computed(() => [...new Set([...PRESET_TAGS, ...extraTags.value])])
 </script>
 
 <template>
@@ -193,7 +187,7 @@ const allTagsForModal = () => [...new Set([...PRESET_TAGS, ...extraTags.value])]
         <div class="modal-title">🏷️ タグを選択</div>
         <div class="tag-chips-wrap">
           <button
-            v-for="t in allTagsForModal()"
+            v-for="t in allTagsForModal"
             :key="t"
             class="tag-chip"
             :class="{ active: selectedTags.has(t) }"
@@ -416,52 +410,7 @@ const allTagsForModal = () => [...new Set([...PRESET_TAGS, ...extraTags.value])]
 .caption-input:focus {
   border-color: var(--accent);
 }
-.btn-upload {
-  background: var(--accent);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 9px 16px;
-  font-size: 14px;
-  cursor: pointer;
-  font-family: inherit;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: opacity 0.15s;
-  display: inline-flex;
-  align-items: center;
-}
-.btn-upload:hover {
-  opacity: 0.85;
-}
-
-/* フルスクリーンオーバーレイ */
-.photo-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.92);
-  z-index: 1000;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-.photo-overlay img {
-  max-width: 100%;
-  max-height: 80vh;
-  object-fit: contain;
-  border-radius: 8px;
-}
-.photo-overlay-close {
-  position: absolute;
-  top: 16px;
-  right: 20px;
-  background: none;
-  border: none;
-  color: #fff;
-  font-size: 28px;
-  cursor: pointer;
-}
+/* アップロードボタン・オーバーレイ・モーダルの共通スタイルは assets/main.css に集約 */
 .photo-overlay-caption {
   color: #fff;
   font-size: 14px;
@@ -469,30 +418,6 @@ const allTagsForModal = () => [...new Set([...PRESET_TAGS, ...extraTags.value])]
   text-align: center;
 }
 
-/* モーダル */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  z-index: 200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-.modal-box {
-  background: var(--surface);
-  border-radius: 16px;
-  padding: 20px;
-  width: 100%;
-  max-width: 360px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
-}
-.modal-title {
-  font-size: 16px;
-  font-weight: 700;
-  margin-bottom: 14px;
-}
 .tag-chips-wrap {
   display: flex;
   flex-wrap: wrap;
@@ -501,47 +426,6 @@ const allTagsForModal = () => [...new Set([...PRESET_TAGS, ...extraTags.value])]
 .custom-tag-row {
   display: flex;
   gap: 8px;
-  margin-bottom: 14px;
-}
-.form-input {
-  flex: 1;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 14px;
-  background: var(--bg);
-  outline: none;
-  font-family: inherit;
-  color: var(--text);
-  width: 100%;
-}
-.form-input:focus {
-  border-color: var(--accent);
-}
-.modal-btns {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-.modal-cancel {
-  padding: 8px 18px;
-  border: 1.5px solid var(--border);
-  background: transparent;
-  border-radius: 99px;
-  font-size: 14px;
-  cursor: pointer;
-  font-family: inherit;
-}
-.modal-ok {
-  padding: 8px 18px;
-  background: var(--accent);
-  color: #fff;
-  border: none;
-  border-radius: 99px;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
 }
 .btn-send {
   padding: 8px 14px;
