@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { ref as dbRef, onValue, set, remove } from 'firebase/database'
-import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage'
+import { ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage'
 import { db, storage, useFirebase } from '@/firebase'
 import { uid } from '@/utils/helpers'
 import { useAppStore } from './app'
@@ -29,6 +29,11 @@ export const useAlbumStore = defineStore('album', () => {
     return [...new Set([...PRESET_TAGS, ...set])].filter((t) => set.has(t))
   })
 
+  // 絞り込み中のタグが（写真の削除などで）使われなくなったらフィルターを解除する
+  watch(usedTags, (tags) => {
+    if (filterTag.value && !tags.includes(filterTag.value)) filterTag.value = null
+  })
+
   function startListener() {
     if (!useFirebase || !db) return
     onValue(dbRef(db, 'photos'), (snap) => {
@@ -38,18 +43,13 @@ export const useAlbumStore = defineStore('album', () => {
   }
 
   async function uploadPhoto(file: File, caption: string, tags: string[]): Promise<void> {
-    if (!storage) throw new Error('Firebase Storage not configured')
     const appStore = useAppStore()
     const photoId = uid()
-    const ext = file.name.split('.').pop()
-    const sRef = storageRef(storage, `photos/${photoId}.${ext}`)
-    await uploadBytes(sRef, file)
-    const url = await getDownloadURL(sRef)
     const now = new Date()
     const dateStr = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`
     const photo: PhotoItem = {
       id: photoId,
-      url,
+      url: '',
       caption,
       who: appStore.currentUser,
       ts: Date.now(),
@@ -58,8 +58,15 @@ export const useAlbumStore = defineStore('album', () => {
       tags,
     }
     if (useFirebase && db) {
+      if (!storage) throw new Error('Firebase Storage not configured')
+      const ext = file.name.split('.').pop()
+      const sRef = storageRef(storage, `photos/${photoId}.${ext}`)
+      await uploadBytes(sRef, file)
+      photo.url = await getDownloadURL(sRef)
       await set(dbRef(db, `photos/${photoId}`), photo)
     } else {
+      // デモモード: ローカルURLでメモリ上に保持
+      photo.url = URL.createObjectURL(file)
       photos.value = [...photos.value, photo]
     }
   }
@@ -77,6 +84,15 @@ export const useAlbumStore = defineStore('album', () => {
 
   async function delPhoto(id: string): Promise<void> {
     if (useFirebase && db) {
+      // Storage 上の画像ファイルも削除（DBレコードだけ消すと孤児ファイルが残る）
+      const photo = photos.value.find((p) => p.id === id)
+      if (storage && photo?.url) {
+        try {
+          await deleteObject(storageRef(storage, photo.url))
+        } catch (e) {
+          console.warn('photo file delete error:', e)
+        }
+      }
       await remove(dbRef(db, `photos/${id}`))
     } else {
       photos.value = photos.value.filter((p) => p.id !== id)

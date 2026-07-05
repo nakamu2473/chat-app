@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useCatsStore, CAT_IDS, CAT_DEFAULTS, type CatId } from '@/stores/cats'
 import { useAppStore } from '@/stores/app'
 import { fmtTimeAgo, todayStr } from '@/utils/helpers'
+import type { QuickLog, TodayNote, WaterLog, WeightRecord } from '@/types'
 
 const catsStore = useCatsStore()
 const appStore = useAppStore()
@@ -39,7 +40,7 @@ const waterLogDayKeys = computed(() =>
 
 // ---- 猫情報ヘルパー ----
 function catName(catId: string) {
-  return catsStore.getCatProfile(catId).name || CAT_DEFAULTS[catId as CatId]?.name || catId
+  return catsStore.catName(catId)
 }
 
 function calcAge(birthday?: string) {
@@ -53,27 +54,53 @@ function calcAge(birthday?: string) {
   return m > 0 ? y + '歳' + m + 'ヶ月' : y + '歳'
 }
 
+// 最新レコードの導出はレンダーごとの全件ソートを避けて computed にキャッシュする
+function latestOf<T extends { ts: number }>(arr: T[]): T | null {
+  return arr.reduce<T | null>((acc, x) => (!acc || x.ts > acc.ts ? x : acc), null)
+}
+
+const lastWaterByLocation = computed(() => {
+  const logs = Object.values(catsStore.waterLog)
+  return {
+    '1F': latestOf(logs.filter((l) => l.location === '1F')),
+    '2F': latestOf(logs.filter((l) => l.location === '2F')),
+  } as Record<'1F' | '2F', WaterLog | null>
+})
+
+const lastLogByCat = computed(() => {
+  const map: Record<string, { food: QuickLog | null; med: QuickLog | null; weight: WeightRecord | null; note: TodayNote | null }> = {}
+  for (const catId of CAT_IDS) {
+    const cat = catsStore.getCat(catId)
+    const logs = Object.values(cat.quick_log || {})
+    map[catId] = {
+      food: latestOf(logs.filter((l) => l.type === 'food')),
+      med: latestOf(logs.filter((l) => l.type === 'med')),
+      weight: latestOf(Object.values(cat.weight || {})),
+      note: latestOf(Object.values(cat.today_notes || {})),
+    }
+  }
+  return map
+})
+
 function lastWater(location: '1F' | '2F') {
-  const logs = Object.values(catsStore.waterLog).filter((l) => l.location === location)
-  return logs.sort((a, b) => b.ts - a.ts)[0] || null
+  return lastWaterByLocation.value[location]
 }
 
 function lastQuickLog(catId: string, type: 'food' | 'med') {
-  const cat = catsStore.getCat(catId)
-  const logs = cat.quick_log ? Object.values(cat.quick_log).filter((l) => l.type === type) : []
-  return logs.sort((a, b) => b.ts - a.ts)[0] || null
+  return lastLogByCat.value[catId]?.[type] ?? null
 }
 
 function lastWeight(catId: string) {
-  const cat = catsStore.getCat(catId)
-  const weights = cat.weight ? Object.values(cat.weight) : []
-  return weights.sort((a, b) => b.ts - a.ts)[0] || null
+  return lastLogByCat.value[catId]?.weight ?? null
 }
 
 function lastTodayNote(catId: string) {
-  const cat = catsStore.getCat(catId)
-  const notes = cat.today_notes ? Object.values(cat.today_notes) : []
-  return notes.sort((a, b) => b.ts - a.ts)[0] || null
+  return lastLogByCat.value[catId]?.note ?? null
+}
+
+async function logWaterAndToast(location: '1F' | '2F') {
+  await catsStore.logWater(location)
+  appStore.showToast(`💧 ${location}の水を替えたよ（${appStore.currentUser}）`)
 }
 
 // ---- 今日の様子モーダル ----
@@ -124,9 +151,6 @@ async function submitWeight() {
   await catsStore.addWeight(catId, val, weightDate.value)
   appStore.showToast('体重を記録したよ⚖️')
   weightModalCatId.value = null
-  if (currentView.value === 'detail' && currentDetailTab.value === 'weight') {
-    // trigger reactivity already done by store
-  }
 }
 
 // ---- 詳細画面 ----
@@ -150,6 +174,9 @@ const profileForm = ref({
   memo: '',
 })
 
+// フォーム初期化時のスナップショット。未編集の判定に使う
+let profileFormPristine = ''
+
 function initProfileForm() {
   const prof = catsStore.getCatProfile(currentCatId.value)
   profileForm.value = {
@@ -164,7 +191,18 @@ function initProfileForm() {
     hospital_url: prof.hospital_url || '',
     memo: prof.memo || '',
   }
+  profileFormPristine = JSON.stringify(profileForm.value)
 }
+
+// Firebase のスナップショットは詳細画面を開いた後に届くことがある。
+// 未編集のフォームだけストア側の更新に追従させ、古い空フォームの保存でプロフィールが消えるのを防ぐ
+watch(
+  () => catsStore.getCat(currentCatId.value).profile,
+  () => {
+    if (JSON.stringify(profileForm.value) === profileFormPristine) initProfileForm()
+  },
+  { deep: true },
+)
 
 async function saveProfile() {
   const prof = catsStore.getCatProfile(currentCatId.value)
@@ -201,11 +239,46 @@ async function onIconChange(e: Event) {
 const weightTabVal = ref('')
 const weightTabDate = ref(todayStr())
 
-function weightTabWeights(catId: string) {
-  const cat = catsStore.getCat(catId)
-  const ws = cat.weight ? Object.values(cat.weight) : []
-  return ws.sort((a, b) => b.ts - a.ts)
-}
+const sortedWeights = computed(() =>
+  Object.values(catsStore.getCat(currentCatId.value).weight || {}).sort((a, b) => b.ts - a.ts),
+)
+
+// 体重推移グラフ（レガシーの Chart.js 版を SVG で再現。目標範囲バンド付き）
+const weightChart = computed(() => {
+  const recs = [...sortedWeights.value].sort((a, b) => a.ts - b.ts)
+  if (recs.length < 2) return null
+  const prof = catsStore.getCatProfile(currentCatId.value)
+  const W = 320
+  const H = 150
+  const PAD = { top: 12, right: 10, bottom: 22, left: 38 }
+  let min = Math.min(...recs.map((r) => r.value))
+  let max = Math.max(...recs.map((r) => r.value))
+  if (prof.weight_min != null) min = Math.min(min, prof.weight_min)
+  if (prof.weight_max != null) max = Math.max(max, prof.weight_max)
+  const pad = (max - min || 1) * 0.15
+  min -= pad
+  max += pad
+  const x = (i: number) => PAD.left + (i / (recs.length - 1)) * (W - PAD.left - PAD.right)
+  const y = (v: number) => PAD.top + (1 - (v - min) / (max - min)) * (H - PAD.top - PAD.bottom)
+  const band =
+    prof.weight_min != null && prof.weight_max != null
+      ? { y: y(prof.weight_max), h: Math.max(0, y(prof.weight_min) - y(prof.weight_max)) }
+      : null
+  return {
+    W,
+    H,
+    padLeft: PAD.left,
+    padRight: PAD.right,
+    band,
+    points: recs.map((r, i) => `${x(i).toFixed(1)},${y(r.value).toFixed(1)}`).join(' '),
+    dots: recs.map((r, i) => ({ cx: x(i), cy: y(r.value) })),
+    yMax: { label: (Math.round(max * 10) / 10).toFixed(1), y: y(max) + 4 },
+    yMin: { label: (Math.round(min * 10) / 10).toFixed(1), y: y(min) + 4 },
+    firstDate: recs[0].date,
+    lastDate: recs[recs.length - 1].date,
+    range: band ? `目標範囲 ${prof.weight_min}〜${prof.weight_max}kg` : null,
+  }
+})
 
 async function addWeightFromTab() {
   const val = parseFloat(weightTabVal.value)
@@ -220,6 +293,15 @@ async function addWeightFromTab() {
 // ---- ごはんタブ ----
 const foodModalOpen = ref(false)
 const foodForm = ref({ name: '', maker: '', type: '', kcal: '' })
+
+const foodTypes = computed(() => Object.values(catsStore.getCat(currentCatId.value).food_types || {}))
+
+const recentFoodLogs = computed(() =>
+  Object.values(catsStore.getCat(currentCatId.value).quick_log || {})
+    .filter((l) => l.type === 'food')
+    .sort((a, b) => b.ts - a.ts)
+    .slice(0, 30),
+)
 
 async function submitFood() {
   if (!foodForm.value.name.trim()) return
@@ -237,6 +319,8 @@ async function submitFood() {
 // ---- 投薬タブ ----
 const medModalOpen = ref(false)
 const medForm = ref({ name: '', dose: '', freq: '', next_date: '' })
+
+const medicines = computed(() => Object.values(catsStore.getCat(currentCatId.value).medicine || {}))
 
 async function submitMedicine() {
   if (!medForm.value.name.trim()) return
@@ -260,6 +344,11 @@ async function logMedNow(medId: string, medName: string) {
 const visitModalOpen = ref(false)
 const visitForm = ref({ date: todayStr(), hospital: '', diagnosis: '', cost: '' })
 const visitFiles = ref<File[]>([])
+const visitSaving = ref(false)
+
+const sortedVisits = computed(() =>
+  Object.values(catsStore.getCat(currentCatId.value).visits || {}).sort((a, b) => b.ts - a.ts),
+)
 
 function onVisitFileChange(e: Event) {
   const input = e.target as HTMLInputElement
@@ -267,25 +356,35 @@ function onVisitFileChange(e: Event) {
 }
 
 async function submitVisit() {
-  await catsStore.addVisit(
-    currentCatId.value,
-    {
-      date: visitForm.value.date,
-      hospital: visitForm.value.hospital.trim(),
-      diagnosis: visitForm.value.diagnosis.trim(),
-      cost: visitForm.value.cost || null,
-    },
-    visitFiles.value,
-  )
-  appStore.showToast('受診記録を追加したよ🏥')
-  visitModalOpen.value = false
-  visitForm.value = { date: todayStr(), hospital: '', diagnosis: '', cost: '' }
-  visitFiles.value = []
+  if (visitSaving.value) return
+  visitSaving.value = true
+  try {
+    await catsStore.addVisit(
+      currentCatId.value,
+      {
+        date: visitForm.value.date,
+        hospital: visitForm.value.hospital.trim(),
+        diagnosis: visitForm.value.diagnosis.trim(),
+        cost: visitForm.value.cost || null,
+      },
+      visitFiles.value,
+    )
+    appStore.showToast('受診記録を追加したよ🏥')
+    visitModalOpen.value = false
+    visitForm.value = { date: todayStr(), hospital: '', diagnosis: '', cost: '' }
+    visitFiles.value = []
+  } finally {
+    visitSaving.value = false
+  }
 }
 
 // ---- 症状タブ ----
 const symptomModalOpen = ref(false)
 const symptomForm = ref({ date: todayStr(), level: 'low' as 'low' | 'mid' | 'high', text: '' })
+
+const sortedSymptoms = computed(() =>
+  Object.values(catsStore.getCat(currentCatId.value).symptoms || {}).sort((a, b) => b.ts - a.ts),
+)
 
 async function submitSymptom() {
   if (!symptomForm.value.text.trim()) return
@@ -335,12 +434,12 @@ function dayLabel(key: string) {
         <div class="water-section">
           <div class="water-section-title">💧 お水</div>
           <div class="water-btns">
-            <button class="cat-quick-btn" style="flex:1" @click="catsStore.logWater('1F').then(() => appStore.showToast('💧 1Fの水を替えたよ'))">
+            <button class="cat-quick-btn" style="flex:1" @click="logWaterAndToast('1F')">
               <span class="qicon" style="font-size:15px">🏠</span>
               <span style="font-size:12px;font-weight:700">1F</span>
               <span class="quick-meta">{{ lastWater('1F') ? fmtTimeAgo(lastWater('1F')!.ts) + '（' + lastWater('1F')!.who + '）' : '未記録' }}</span>
             </button>
-            <button class="cat-quick-btn" style="flex:1" @click="catsStore.logWater('2F').then(() => appStore.showToast('💧 2Fの水を替えたよ'))">
+            <button class="cat-quick-btn" style="flex:1" @click="logWaterAndToast('2F')">
               <span class="qicon" style="font-size:15px">🛏</span>
               <span style="font-size:12px;font-weight:700">2F</span>
               <span class="quick-meta">{{ lastWater('2F') ? fmtTimeAgo(lastWater('2F')!.ts) + '（' + lastWater('2F')!.who + '）' : '未記録' }}</span>
@@ -514,9 +613,28 @@ function dayLabel(key: string) {
             <input v-model="weightTabDate" type="date" class="form-input" style="flex:1" />
             <button class="btn-send" @click="addWeightFromTab">追加</button>
           </div>
+          <div v-if="weightChart" class="weight-chart-wrap">
+            <svg :viewBox="`0 0 ${weightChart.W} ${weightChart.H}`" class="weight-chart" preserveAspectRatio="xMidYMid meet">
+              <rect
+                v-if="weightChart.band"
+                :x="weightChart.padLeft"
+                :y="weightChart.band.y"
+                :width="weightChart.W - weightChart.padLeft - weightChart.padRight"
+                :height="weightChart.band.h"
+                class="weight-chart-band"
+              />
+              <polyline :points="weightChart.points" class="weight-chart-line" />
+              <circle v-for="(d, i) in weightChart.dots" :key="i" :cx="d.cx" :cy="d.cy" r="3" class="weight-chart-dot" />
+              <text :x="weightChart.padLeft - 4" :y="weightChart.yMax.y" text-anchor="end" class="weight-chart-label">{{ weightChart.yMax.label }}</text>
+              <text :x="weightChart.padLeft - 4" :y="weightChart.yMin.y" text-anchor="end" class="weight-chart-label">{{ weightChart.yMin.label }}</text>
+              <text :x="weightChart.padLeft" :y="weightChart.H - 6" text-anchor="start" class="weight-chart-label">{{ weightChart.firstDate }}</text>
+              <text :x="weightChart.W - weightChart.padRight" :y="weightChart.H - 6" text-anchor="end" class="weight-chart-label">{{ weightChart.lastDate }}</text>
+            </svg>
+            <div v-if="weightChart.range" class="weight-chart-range">{{ weightChart.range }}</div>
+          </div>
           <div class="weight-list">
-            <div v-if="!weightTabWeights(currentCatId).length" class="empty">まだ記録がないよ</div>
-            <div v-for="w in weightTabWeights(currentCatId)" :key="w.id" class="weight-item">
+            <div v-if="!sortedWeights.length" class="empty">まだ記録がないよ</div>
+            <div v-for="w in sortedWeights" :key="w.id" class="weight-item">
               <span class="weight-val">{{ w.value }}kg</span>
               <span class="weight-date">{{ w.date }}{{ w.who ? ' （' + w.who + '）' : '' }}</span>
               <button class="weight-del" @click="catsStore.delWeight(currentCatId, w.id)">✕</button>
@@ -527,17 +645,18 @@ function dayLabel(key: string) {
         <!-- ごはん -->
         <template v-else-if="currentDetailTab === 'food'">
           <button class="form-save-btn" style="margin-bottom:14px" @click="foodModalOpen = true; foodForm = { name: '', maker: '', type: '', kcal: '' }">＋ ごはんを登録する</button>
-          <div v-if="!Object.values(catsStore.getCat(currentCatId).food_types || {}).length" class="empty">まだ登録がないよ</div>
-          <div v-for="f in Object.values(catsStore.getCat(currentCatId).food_types || {})" :key="f.id" class="food-card">
+          <div v-if="!foodTypes.length" class="empty">まだ登録がないよ</div>
+          <div v-for="f in foodTypes" :key="f.id" class="food-card">
             <button class="food-del" @click="catsStore.delFood(currentCatId, f.id)">✕</button>
             <div class="food-name">{{ f.name }}</div>
             <div class="food-meta">{{ f.maker }}{{ f.type ? ' · ' + f.type : '' }}{{ f.kcal ? ' · ' + f.kcal + 'kcal/100g' : '' }}</div>
           </div>
           <!-- 記録ログ -->
-          <div v-if="Object.values(catsStore.getCat(currentCatId).quick_log || {}).filter(l => l.type === 'food').length" style="margin-top:18px">
+          <div style="margin-top:18px">
             <div class="section-label">📋 ごはん記録</div>
+            <div v-if="!recentFoodLogs.length" class="empty" style="margin-top:18px">まだごはん記録がないよ</div>
             <div
-              v-for="l in Object.values(catsStore.getCat(currentCatId).quick_log || {}).filter(l => l.type === 'food').sort((a,b) => b.ts - a.ts).slice(0, 30)"
+              v-for="l in recentFoodLogs"
               :key="l.id"
               class="food-log-entry"
             >
@@ -550,8 +669,8 @@ function dayLabel(key: string) {
         <!-- 投薬 -->
         <template v-else-if="currentDetailTab === 'medicine'">
           <button class="form-save-btn" style="margin-bottom:14px" @click="medModalOpen = true; medForm = { name: '', dose: '', freq: '', next_date: '' }">＋ 薬を登録する</button>
-          <div v-if="!Object.values(catsStore.getCat(currentCatId).medicine || {}).length" class="empty">まだ登録がないよ</div>
-          <div v-for="m in Object.values(catsStore.getCat(currentCatId).medicine || {})" :key="m.id" class="med-card">
+          <div v-if="!medicines.length" class="empty">まだ登録がないよ</div>
+          <div v-for="m in medicines" :key="m.id" class="med-card">
             <button class="med-del" @click="catsStore.delMedicine(currentCatId, m.id)">✕</button>
             <div class="med-name">💊 {{ m.name }}</div>
             <div class="med-meta">{{ m.dose ? '量: ' + m.dose : '' }}{{ m.freq ? ' · ' + m.freq : '' }}{{ m.next_date ? ' · 次回: ' + m.next_date : '' }}</div>
@@ -562,9 +681,9 @@ function dayLabel(key: string) {
         <!-- 受診 -->
         <template v-else-if="currentDetailTab === 'visit'">
           <button class="form-save-btn" style="margin-bottom:14px" @click="visitModalOpen = true; visitForm = { date: todayStr(), hospital: '', diagnosis: '', cost: '' }; visitFiles = []">＋ 受診を記録する</button>
-          <div v-if="!Object.values(catsStore.getCat(currentCatId).visits || {}).length" class="empty">まだ記録がないよ</div>
+          <div v-if="!sortedVisits.length" class="empty">まだ記録がないよ</div>
           <div
-            v-for="v in Object.values(catsStore.getCat(currentCatId).visits || {}).sort((a, b) => b.ts - a.ts)"
+            v-for="v in sortedVisits"
             :key="v.id"
             class="visit-card"
           >
@@ -588,9 +707,9 @@ function dayLabel(key: string) {
         <!-- 症状 -->
         <template v-else-if="currentDetailTab === 'symptom'">
           <button class="form-save-btn" style="margin-bottom:14px" @click="symptomModalOpen = true; symptomForm = { date: todayStr(), level: 'low', text: '' }">＋ 症状を記録する</button>
-          <div v-if="!Object.values(catsStore.getCat(currentCatId).symptoms || {}).length" class="empty">まだ記録がないよ</div>
+          <div v-if="!sortedSymptoms.length" class="empty">まだ記録がないよ</div>
           <div
-            v-for="s in Object.values(catsStore.getCat(currentCatId).symptoms || {}).sort((a, b) => b.ts - a.ts)"
+            v-for="s in sortedSymptoms"
             :key="s.id"
             class="symptom-card"
           >
@@ -699,8 +818,8 @@ function dayLabel(key: string) {
         </label>
         <div v-if="visitFiles.length" style="font-size:12px;color:var(--text-muted)">{{ visitFiles.length }}枚選択中</div>
         <div class="modal-btns">
-          <button class="modal-cancel" @click="visitModalOpen = false">キャンセル</button>
-          <button class="modal-ok" @click="submitVisit">OK</button>
+          <button class="modal-cancel" :disabled="visitSaving" @click="visitModalOpen = false">キャンセル</button>
+          <button class="modal-ok" :disabled="visitSaving" @click="submitVisit">{{ visitSaving ? '保存中…' : 'OK' }}</button>
         </div>
       </div>
     </div>
@@ -1131,6 +1250,44 @@ function dayLabel(key: string) {
   font-family: inherit;
   color: var(--text);
 }
+.weight-chart-wrap {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 12px;
+}
+.weight-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.weight-chart-band {
+  fill: var(--accent2);
+  opacity: 0.15;
+}
+.weight-chart-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.weight-chart-dot {
+  fill: var(--accent);
+}
+.weight-chart-label {
+  font-size: 9px;
+  fill: var(--text-muted);
+  font-family: 'DM Mono', monospace;
+}
+.weight-chart-range {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: right;
+  margin-top: 4px;
+}
+
 .weight-list {
   display: flex;
   flex-direction: column;
