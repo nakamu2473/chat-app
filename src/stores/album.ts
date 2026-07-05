@@ -1,13 +1,22 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import { ref as dbRef, onValue, set, remove } from 'firebase/database'
-import { ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage'
-import { db, storage, useFirebase } from '@/firebase'
-import { uid } from '@/utils/helpers'
+import { ref as storageRef, deleteObject } from 'firebase/storage'
+import { db, storage, useFirebase, uploadFile } from '@/firebase'
+import { uid, ymd } from '@/utils/helpers'
 import { useAppStore } from './app'
+import { CAT_DEFAULTS } from './cats'
 import type { PhotoItem } from '@/types'
 
-export const PRESET_TAGS = ['おでかけ', 'ごはん', 'おうち', '旅行', '記念日', 'ネコ氏', 'メイ', 'カル']
+// 猫の名前タグは CAT_DEFAULTS を唯一のソースにする（名前変更・追加に自動追従）
+export const PRESET_TAGS = [
+  'おでかけ',
+  'ごはん',
+  'おうち',
+  '旅行',
+  '記念日',
+  ...Object.values(CAT_DEFAULTS).map((c) => c.name),
+]
 
 export const useAlbumStore = defineStore('album', () => {
   const photos = ref<PhotoItem[]>([])
@@ -38,31 +47,28 @@ export const useAlbumStore = defineStore('album', () => {
     if (!useFirebase || !db) return
     onValue(dbRef(db, 'photos'), (snap) => {
       const val = snap.val()
-      photos.value = val ? Object.values(val as Record<string, PhotoItem>) : []
+      // RTDB は空配列を保存時に落とすので、tags を境界で正規化して型と実データを一致させる
+      photos.value = val
+        ? Object.values(val as Record<string, PhotoItem>).map((p) => ({ ...p, tags: p.tags ?? [] }))
+        : []
     })
   }
 
   async function uploadPhoto(file: File, caption: string, tags: string[]): Promise<void> {
     const appStore = useAppStore()
     const photoId = uid()
-    const now = new Date()
-    const dateStr = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`
     const photo: PhotoItem = {
       id: photoId,
       url: '',
       caption,
       who: appStore.currentUser,
       ts: Date.now(),
-      dateStr,
+      dateStr: ymd().split('-').join('/'),
       fav: false,
       tags,
     }
     if (useFirebase && db) {
-      if (!storage) throw new Error('Firebase Storage not configured')
-      const ext = file.name.split('.').pop()
-      const sRef = storageRef(storage, `photos/${photoId}.${ext}`)
-      await uploadBytes(sRef, file)
-      photo.url = await getDownloadURL(sRef)
+      photo.url = await uploadFile(`photos/${photoId}`, file)
       await set(dbRef(db, `photos/${photoId}`), photo)
     } else {
       // デモモード: ローカルURLでメモリ上に保持

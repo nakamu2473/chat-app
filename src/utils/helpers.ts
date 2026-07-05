@@ -40,8 +40,7 @@ export function fmtTimeAgo(ts: number): string {
   return Math.floor(h / 24) + '日前'
 }
 
-export function todayStr(): string {
-  const d = new Date()
+export function ymd(d: Date = new Date()): string {
   return (
     d.getFullYear() +
     '-' +
@@ -49,4 +48,8 @@ export function todayStr(): string {
     '-' +
     String(d.getDate()).padStart(2, '0')
   )
+}
+
+export function todayStr(): string {
+  return ymd()
 }

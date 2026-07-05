@@ -1,8 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { ref as dbRef, onValue, set, remove, update } from 'firebase/database'
-import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage'
-import { db, storage, useFirebase } from '@/firebase'
+import { db, storage, useFirebase, uploadFile } from '@/firebase'
 import { uid, todayStr, fmtTime } from '@/utils/helpers'
 import { useAppStore } from './app'
 import { useCalendarStore } from './calendar'
@@ -23,10 +22,10 @@ import type {
 export const CAT_IDS = ['nekoshi', 'mei', 'karu'] as const
 export type CatId = (typeof CAT_IDS)[number]
 
-export const CAT_DEFAULTS: Record<CatId, { name: string; emoji: string; color: string }> = {
-  nekoshi: { name: 'ネコ氏', emoji: '🐱', color: '#3d6b5e' },
-  mei: { name: 'メイ', emoji: '🌸', color: '#e91e8c' },
-  karu: { name: 'カル', emoji: '🍊', color: '#c4773b' },
+export const CAT_DEFAULTS: Record<CatId, { name: string; emoji: string }> = {
+  nekoshi: { name: 'ネコ氏', emoji: '🐱' },
+  mei: { name: 'メイ', emoji: '🌸' },
+  karu: { name: 'カル', emoji: '🍊' },
 }
 
 export const useCatsStore = defineStore('cats', () => {
@@ -147,11 +146,7 @@ export const useCatsStore = defineStore('cats', () => {
 
   async function uploadCatIcon(catId: string, file: File): Promise<void> {
     if (useFirebase && db) {
-      if (!storage) throw new Error('Storage not configured')
-      const ext = file.name.split('.').pop()
-      const sRef = storageRef(storage, `cats/${catId}/icon.${ext}`)
-      await uploadBytes(sRef, file)
-      const url = await getDownloadURL(sRef)
+      const url = await uploadFile(`cats/${catId}/icon`, file)
       await update(dbRef(db, `cats/${catId}/profile`), { icon_url: url })
     } else {
       // デモモード: ローカルURLでメモリ上に保持
@@ -199,10 +194,7 @@ export const useCatsStore = defineStore('cats', () => {
       const uploaded = await Promise.all(
         files.map(async (file) => {
           try {
-            const ext = file.name.split('.').pop()
-            const sRef = storageRef(storage!, `visits/${catId}/${uid()}.${ext}`)
-            await uploadBytes(sRef, file)
-            return await getDownloadURL(sRef)
+            return await uploadFile(`visits/${catId}/${uid()}`, file)
           } catch (e) {
             console.error('visit photo upload error:', e)
             return null

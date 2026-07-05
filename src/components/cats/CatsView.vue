@@ -2,7 +2,7 @@
 import { ref, computed, watch } from 'vue'
 import { useCatsStore, CAT_IDS, CAT_DEFAULTS, type CatId } from '@/stores/cats'
 import { useAppStore } from '@/stores/app'
-import { fmtTimeAgo, todayStr } from '@/utils/helpers'
+import { fmtTime, fmtTimeAgo, todayStr, ymd } from '@/utils/helpers'
 import type { QuickLog, TodayNote, WaterLog, WeightRecord } from '@/types'
 
 const catsStore = useCatsStore()
@@ -26,8 +26,7 @@ const filteredWaterLogs = computed(() => {
 const waterLogsByDay = computed(() => {
   const byDay: Record<string, typeof filteredWaterLogs.value> = {}
   filteredWaterLogs.value.forEach((l) => {
-    const d = new Date(l.ts)
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    const key = ymd(new Date(l.ts))
     if (!byDay[key]) byDay[key] = []
     byDay[key].push(l)
   })
@@ -132,7 +131,7 @@ function todayNotesForCat(catId: string) {
     .sort((a, b) => b.ts - a.ts)
 }
 
-// ---- 体重モーダル ----
+// ---- 体重入力（トップのモーダルと体重タブで共用） ----
 const weightModalCatId = ref<string | null>(null)
 const weightVal = ref('')
 const weightDate = ref(todayStr())
@@ -143,14 +142,18 @@ function openWeightModal(catId: string) {
   weightDate.value = todayStr()
 }
 
-async function submitWeight() {
-  const catId = weightModalCatId.value
-  if (!catId) return
+async function saveWeight(catId: string) {
   const val = parseFloat(weightVal.value)
   if (!val || !weightDate.value) return
   await catsStore.addWeight(catId, val, weightDate.value)
   appStore.showToast('体重を記録したよ⚖️')
+  weightVal.value = ''
+  weightDate.value = todayStr()
   weightModalCatId.value = null
+}
+
+function submitWeight() {
+  if (weightModalCatId.value) saveWeight(weightModalCatId.value)
 }
 
 // ---- 詳細画面 ----
@@ -236,9 +239,6 @@ async function onIconChange(e: Event) {
 }
 
 // ---- 体重タブ ----
-const weightTabVal = ref('')
-const weightTabDate = ref(todayStr())
-
 const sortedWeights = computed(() =>
   Object.values(catsStore.getCat(currentCatId.value).weight || {}).sort((a, b) => b.ts - a.ts),
 )
@@ -279,16 +279,6 @@ const weightChart = computed(() => {
     range: band ? `目標範囲 ${prof.weight_min}〜${prof.weight_max}kg` : null,
   }
 })
-
-async function addWeightFromTab() {
-  const val = parseFloat(weightTabVal.value)
-  const date = weightTabDate.value
-  if (!val || !date) return
-  await catsStore.addWeight(currentCatId.value, val, date)
-  appStore.showToast('体重を記録したよ⚖️')
-  weightTabVal.value = ''
-  weightTabDate.value = todayStr()
-}
 
 // ---- ごはんタブ ----
 const foodModalOpen = ref(false)
@@ -414,8 +404,7 @@ function onOpenDetail(catId: CatId) {
 const photoOverlayUrl = ref<string | null>(null)
 
 function fmtTime2(ts: number) {
-  const d = new Date(ts)
-  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+  return fmtTime(new Date(ts))
 }
 
 function dayLabel(key: string) {
@@ -609,9 +598,9 @@ function dayLabel(key: string) {
         <!-- 体重 -->
         <template v-else-if="currentDetailTab === 'weight'">
           <div class="weight-add-bar">
-            <input v-model="weightTabVal" type="number" step="0.01" placeholder="kg" class="weight-input" />
-            <input v-model="weightTabDate" type="date" class="form-input" style="flex:1" />
-            <button class="btn-send" @click="addWeightFromTab">追加</button>
+            <input v-model="weightVal" type="number" step="0.01" placeholder="kg" class="weight-input" />
+            <input v-model="weightDate" type="date" class="form-input" style="flex:1" />
+            <button class="btn-send" @click="saveWeight(currentCatId)">追加</button>
           </div>
           <div v-if="weightChart" class="weight-chart-wrap">
             <svg :viewBox="`0 0 ${weightChart.W} ${weightChart.H}`" class="weight-chart" preserveAspectRatio="xMidYMid meet">
@@ -1179,21 +1168,6 @@ function dayLabel(key: string) {
   font-weight: 600;
   margin-bottom: 4px;
 }
-.form-input {
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 14px;
-  background: var(--bg);
-  outline: none;
-  font-family: inherit;
-  color: var(--text);
-  box-sizing: border-box;
-}
-.form-input:focus {
-  border-color: var(--accent);
-}
 .hospital-link {
   display: inline-block;
   margin-top: 6px;
@@ -1216,22 +1190,6 @@ function dayLabel(key: string) {
 .form-save-btn:active {
   opacity: 0.8;
 }
-.btn-upload {
-  background: var(--accent);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 9px 16px;
-  font-size: 14px;
-  cursor: pointer;
-  font-family: inherit;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: opacity 0.15s;
-  display: inline-flex;
-  align-items: center;
-}
-
 /* 体重 */
 .weight-add-bar {
   display: flex;
@@ -1502,15 +1460,15 @@ function dayLabel(key: string) {
   font-weight: 700;
 }
 .symptom-level.low {
-  background: #e8f5e9;
-  color: #2e7d32;
+  background: var(--accent-light);
+  color: var(--accent);
 }
 .symptom-level.mid {
-  background: #fff3e0;
-  color: #e65100;
+  background: var(--accent2-light);
+  color: var(--accent2);
 }
 .symptom-level.high {
-  background: #ffebee;
+  background: var(--danger-light);
   color: var(--danger);
 }
 .symptom-date {
@@ -1531,58 +1489,7 @@ function dayLabel(key: string) {
   font-size: 14px;
 }
 
-/* モーダル */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  z-index: 200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-.modal-box {
-  background: var(--surface);
-  border-radius: 16px;
-  padding: 20px;
-  width: 100%;
-  max-width: 360px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
-  max-height: 90vh;
-  overflow-y: auto;
-}
-.modal-title {
-  font-size: 16px;
-  font-weight: 700;
-  margin-bottom: 14px;
-}
-.modal-btns {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 14px;
-}
-.modal-cancel {
-  padding: 8px 18px;
-  border: 1.5px solid var(--border);
-  background: transparent;
-  border-radius: 99px;
-  font-size: 14px;
-  cursor: pointer;
-  font-family: inherit;
-}
-.modal-ok {
-  padding: 8px 18px;
-  background: var(--accent);
-  color: #fff;
-  border: none;
-  border-radius: 99px;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
-}
+/* モーダル共通スタイルは assets/main.css に集約 */
 .textarea-input {
   width: 100%;
   padding: 8px 10px;
@@ -1613,30 +1520,5 @@ function dayLabel(key: string) {
   white-space: nowrap;
 }
 
-/* 写真オーバーレイ */
-.photo-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.92);
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.photo-overlay img {
-  max-width: 100%;
-  max-height: 85vh;
-  object-fit: contain;
-  border-radius: 8px;
-}
-.photo-overlay-close {
-  position: absolute;
-  top: 16px;
-  right: 20px;
-  background: none;
-  border: none;
-  color: #fff;
-  font-size: 28px;
-  cursor: pointer;
-}
+/* 写真オーバーレイ共通スタイルは assets/main.css に集約 */
 </style>
